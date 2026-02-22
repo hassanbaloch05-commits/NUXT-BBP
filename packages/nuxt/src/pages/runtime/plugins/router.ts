@@ -165,9 +165,29 @@ const plugin: Plugin<{ router: Router }> = defineNuxtPlugin({
       await nuxtApp.runWithContext(() => showError(error))
     }
 
-    const resolvedInitialRoute = import.meta.client && initialURL !== router.currentRoute.value.fullPath
+    const currentRoute = router.currentRoute.value
+    const browserInitialRoute = import.meta.client
       ? router.resolve(initialURL)
-      : router.currentRoute.value
+      : currentRoute
+    const payloadInitialRoute = import.meta.client && nuxtApp.payload.path
+      ? router.resolve(nuxtApp.payload.path)
+      : browserInitialRoute
+    const getQuery = (fullPath: string) => fullPath.split('#', 1)[0]?.split('?', 2)[1] || ''
+    const deferredInitialRoute = import.meta.client
+      && nuxtApp.isHydrating
+      && !!nuxtApp.payload.prerenderedAt
+      && isSamePath(payloadInitialRoute.path, browserInitialRoute.path)
+      && getQuery(payloadInitialRoute.fullPath) !== getQuery(browserInitialRoute.fullPath)
+      ? browserInitialRoute
+      : null
+    const initialRouteToApply = deferredInitialRoute ? payloadInitialRoute : browserInitialRoute
+    const toForcedRoute = (route: typeof browserInitialRoute) => {
+      const normalizedRoute = { ...route, force: true }
+      if ('name' in normalizedRoute) {
+        (normalizedRoute as { name?: undefined }).name = undefined
+      }
+      return normalizedRoute
+    }
     syncCurrentRoute()
 
     if (import.meta.server && nuxtApp.ssrContext?.islandContext) {
@@ -274,14 +294,13 @@ const plugin: Plugin<{ router: Router }> = defineNuxtPlugin({
 
     nuxtApp.hooks.hookOnce('app:created', async () => {
       try {
-        // #4920, #4982
-        if ('name' in resolvedInitialRoute) {
-          resolvedInitialRoute.name = undefined
+        if (deferredInitialRoute) {
+          nuxtApp.hooks.hookOnce('app:suspense:resolve', async () => {
+            await router.replace(toForcedRoute(deferredInitialRoute))
+          })
         }
-        await router.replace({
-          ...resolvedInitialRoute,
-          force: true,
-        })
+
+        await router.replace(toForcedRoute(initialRouteToApply))
         // reset scroll behavior to initial value
         router.options.scrollBehavior = routerOptions.scrollBehavior
       } catch (error: any) {
